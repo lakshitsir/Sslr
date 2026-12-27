@@ -1,0 +1,2 @@
+{ "functions": { "api/upload.js": { "maxDuration": 60 } },
+  "headers": [ { "source": "/", "headers": [ { "key": "cache-control", "value": "public, max-age=300, s-maxage=86400" } ] } ] }

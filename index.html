@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Screenshot Drop</title>
+<style>
+:root{color-scheme:dark;--bg:#0c1024;--card:#171d3b;--ink:#eef0ff;--mute:#a3abd4;--line:#303966;--blue:#8b9cff;--ok:#5ee6a8;--bad:#ff8095}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:radial-gradient(900px 500px at 50% -10%,#27336e,var(--bg)) fixed;color:var(--ink);font:16px/1.5 "Segoe UI",system-ui,sans-serif}
+main{max-width:680px;margin:auto;padding:36px 16px}
+h1{margin:0;font-size:2.3rem;letter-spacing:-.02em}header p{margin:2px 0 20px;color:var(--mute)}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+input{flex:1;min-width:180px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:inherit;font:inherit}
+#drop{display:block;width:100%;padding:60px 16px;border:2px dashed var(--blue);border-radius:20px;background:#171d3bcc;color:inherit;font:inherit;cursor:pointer;transition:.2s}
+#drop b{display:block;font-size:1.35rem}#drop span{color:var(--mute)}
+#drop.over,#drop:hover{background:#242d5e;border-style:solid}
+:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+#sum{margin:18px 0 6px}ul{list-style:none;padding:0;margin:0}
+li{display:grid;grid-template-columns:72px 1fr auto;gap:12px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px;margin-top:8px}
+img{width:72px;height:50px;object-fit:contain}
+.n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+li div{min-width:0}small{color:var(--mute)}progress{display:block;width:100%;height:6px;accent-color:var(--blue)}
+.ok{border-color:var(--ok)}.ok small{color:var(--ok)}.bad{border-color:var(--bad)}.bad small{color:var(--bad)}
+li button{padding:7px 14px;border:1px solid var(--bad);border-radius:10px;background:none;color:inherit;cursor:pointer}
+footer{margin-top:32px;text-align:center;color:var(--mute)}
+[hidden]{display:none!important}
+form{display:grid;gap:12px}form input{min-width:0}
+.go{padding:13px;border:0;border-radius:12px;background:var(--blue);color:var(--bg);font:600 1rem inherit;cursor:pointer}
+#err{color:var(--bad)}#me{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px}
+#out{padding:8px 14px;border:1px solid var(--line);border-radius:10px;background:none;color:inherit;cursor:pointer}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Screenshot Drop</h1><p>Only ss kds </p></header>
+<form id="login">
+<input id="who" placeholder="Name" aria-label="Name" maxlength="40" autocomplete="off" required>
+<input id="key" type="password" placeholder="Password" aria-label="Password" required>
+<button class="go" id="enter">Enter</button><div id="err" role="alert"></div>
+</form>
+<section id="app" hidden>
+<div id="me"><span>Name: <b id="name"></b></span><button id="out">Logout</button></div>
+<button id="drop"><b>Drop your files here</b><span>Click, drag and drop, or press Ctrl+V</span></button>
+<input id="pick" type="file" multiple hidden>
+<p id="sum" aria-live="polite"></p><progress id="all" max="1" value="0" hidden></progress>
+<ul id="list"></ul>
+</section>
+<footer>Developer @lakshitpatidar</footer>
+</main>
+<script>
+const $=id=>document.getElementById(id), CHUNK=4e6, MAX=20*1024*1024;
+let who='',pass='',chain=Promise.resolve(),waiting=0,total=0,done=0;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function login(name,key){
+  const r=await fetch('/api/key',{headers:{'x-key':encodeURIComponent(key)}});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok)throw Error(j.error||'Server error '+r.status);
+  who=name;pass=key;
+  try{sessionStorage.nm=name;sessionStorage.pw=key}catch{}
+  $('name').textContent=name;$('login').hidden=true;$('app').hidden=false;
+}
+$('login').onsubmit=async e=>{
+  e.preventDefault();const b=$('enter');b.disabled=true;$('err').textContent='';
+  try{const n=$('who').value.trim();if(!n)throw Error('Please enter your name');await login(n,$('key').value)}
+  catch(x){$('err').textContent=x.message}
+  b.disabled=false;
+};
+$('out').onclick=()=>{
+  if(waiting){$('sum').textContent='Please wait for uploads to finish';return}
+  try{sessionStorage.clear()}catch{}location.reload();
+};
+function send(url,body,headers,onp){
+  return new Promise((ok,no)=>{
+    const x=new XMLHttpRequest();x.open('POST',url);
+    for(const k in headers)x.setRequestHeader(k,headers[k]);
+    x.timeout=180000;x.upload.onprogress=e=>onp&&onp(e.loaded);
+    x.onload=()=>{let j={};try{j=JSON.parse(x.responseText)}catch{}
+      x.status==200&&(j.ok||j.file)?ok(j):no({message:j.error||'Server error '+x.status,
+        retry:j.retry,stop:x.status==401})};
+    x.onerror=x.ontimeout=()=>no({message:'Connection problem',net:true});
+    x.send(body);
+  });
+}
+const post=(p,body,onp)=>send('/api/upload?'+new URLSearchParams(p),body,
+  {'x-key':encodeURIComponent(pass),'content-type':body instanceof Blob?'application/octet-stream':'application/json'},onp);
+async function tries(fn,max=6){
+  for(let i=1,limited=0;;){
+    try{return await fn()}
+    catch(e){
+      if(e.stop)throw e;
+      if(e.retry&&++limited<40)await sleep((e.retry+Math.random()*3)*1000);
+      else if(i>=max)throw e;
+      else await sleep(i++*2000);
+    }
+  }
+}
+async function upload(job,prog,say){
+  const {file,cap,parts}=job;
+  if(file.size>MAX)throw{message:'File is larger than 20 MB'};
+  const p={name:file.name,cap};
+  if(file.size<=CHUNK)return tries(()=>post(p,file,prog));
+  for(let at=parts.length*CHUNK;at<file.size;at+=CHUNK)
+    parts.push(await tries(()=>post({...p,mode:'part'},file.slice(at,at+CHUNK),n=>prog(at+n))));
+  say('Finalizing');
+  await tries(()=>post({...p,mode:'join'},JSON.stringify({parts})));
+}
+function summary(){
+  $('sum').textContent=total?done+' / '+total+' uploaded':'';
+  $('all').hidden=!total;$('all').value=total?done/total:0;
+}
+function add(file,cap){
+  const li=document.createElement('li');
+  li.innerHTML='<img alt=""><div><div class="n"></div><progress max="100" value="0"></progress><small></small></div><span></span>';
+  const [img,bar,st,side]=['img','progress','small','span'].map(s=>li.querySelector(s));
+  if(file.type.startsWith('image/'))img.src=URL.createObjectURL(file);
+  else{const t=document.createElement('b');t.textContent=file.name.includes('.')?file.name.split('.').pop().slice(0,5):'file';img.replaceWith(t)}
+  li.querySelector('.n').textContent=file.name;
+  $('list').append(li);
+  const job={file,cap,parts:[]};
+  const run=()=>{
+    side.textContent='';li.className='';st.textContent='Waiting';waiting++;
+    chain=chain.then(async()=>{
+      st.textContent='Uploading';
+      try{
+        await upload(job,n=>bar.value=Math.min(95,n/file.size*95),t=>st.textContent=t);
+        bar.value=100;li.className='ok';st.textContent='Uploaded';done++;summary();
+      }catch(e){
+        li.className='bad';st.textContent=e.message;
+        const b=document.createElement('button');b.textContent='Retry';b.onclick=run;side.append(b);
+      }
+      waiting--;
+    });
+  };
+  total++;summary();run();
+}
+function take(list){
+  if(!who)return;
+  const files=[...list]
+    .sort((a,b)=>a.lastModified-b.lastModified||a.name.localeCompare(b.name,undefined,{numeric:true}));
+  const time=new Date().toLocaleTimeString('en-IN');
+  files.forEach((f,i)=>add(f,who+' | batch '+time+' | '+(i+1)+'/'+files.length));
+}
+$('drop').onclick=()=>$('pick').click();
+$('pick').onchange=()=>{take($('pick').files);$('pick').value=''};
+addEventListener('dragover',e=>{e.preventDefault();$('drop').classList.add('over')});
+addEventListener('dragleave',()=>$('drop').classList.remove('over'));
+addEventListener('drop',e=>{e.preventDefault();$('drop').classList.remove('over');take(e.dataTransfer.files)});
+addEventListener('paste',e=>take([...e.clipboardData.files].map((f,i)=>f.name==='image.png'?new File([f],'paste-'+Date.now()+'-'+i+'.png',{type:f.type}):f)));
+addEventListener('online',()=>document.querySelectorAll('li.bad button').forEach(b=>b.click()));
+addEventListener('beforeunload',e=>{if(waiting)e.preventDefault()});
+try{if(sessionStorage.pw)login(sessionStorage.nm,sessionStorage.pw).catch(()=>{})}catch{}
+</script>
+</body>
+</html>
